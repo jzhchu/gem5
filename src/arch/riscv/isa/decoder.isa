@@ -1333,6 +1333,35 @@ decode QUADRANT default Unknown::unknown() {
             }
         }
 
+        0x02: decode FUNCT7 {
+            0x00: decode FUNCT3 {
+                format ROp {
+                    0x0: fp_add_bb({{
+                        Rd = zkffAddBb(Rs1, Rs2);
+                    }});
+                    0x1: fp_sub_bb({{
+                        Rd = zkffSubBb(Rs1, Rs2);
+                    }});
+                    0x2: fp_mul_bb({{
+                        Rd = zkffMulBb(Rs1, Rs2);
+                    }});
+                }
+            }
+            0x01: decode FUNCT3 {
+                format ROp {
+                    0x0: fp_add_gl({{
+                        Rd = zkffAddGoldilocks(Rs1, Rs2);
+                    }});
+                    0x1: fp_sub_gl({{
+                        Rd = zkffSubGoldilocks(Rs1, Rs2);
+                    }});
+                    0x2: fp_mul_gl({{
+                        Rd = zkffMulGoldilocks(Rs1, Rs2);
+                    }});
+                }
+            }
+        }
+
         0x03: decode FUNCT3 {
             format FenceOp {
                 0x0: fence({{

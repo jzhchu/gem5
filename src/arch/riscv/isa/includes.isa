@@ -124,5 +124,78 @@ output exec {{
 namespace gem5::RiscvISAInst
 {
 using namespace RiscvISA;
+
+static constexpr uint64_t ZkffBabyBearModulus = 0x78000001ULL;
+static constexpr uint64_t ZkffGoldilocksModulus = 0xffffffff00000001ULL;
+
+static inline uint64_t
+zkffAddBb(uint64_t lhs, uint64_t rhs)
+{
+    uint64_t sum = static_cast<uint32_t>(lhs) + static_cast<uint32_t>(rhs);
+    if (sum >= ZkffBabyBearModulus) {
+        sum -= ZkffBabyBearModulus;
+    }
+    return sum;
+}
+
+static inline uint64_t
+zkffSubBb(uint64_t lhs, uint64_t rhs)
+{
+    const uint64_t left = static_cast<uint32_t>(lhs);
+    const uint64_t right = static_cast<uint32_t>(rhs);
+    if (left >= right) {
+        return left - right;
+    }
+    return ZkffBabyBearModulus - (right - left);
+}
+
+static inline uint64_t
+zkffMulBb(uint64_t lhs, uint64_t rhs)
+{
+    return (static_cast<uint64_t>(static_cast<uint32_t>(lhs)) *
+            static_cast<uint64_t>(static_cast<uint32_t>(rhs))) %
+           ZkffBabyBearModulus;
+}
+
+static inline uint64_t
+zkffReduceGoldilocks(unsigned __int128 value)
+{
+    for (int i = 0; i < 3; ++i) {
+        const uint64_t high = static_cast<uint64_t>(value >> 64);
+        if (high == 0) {
+            break;
+        }
+        const uint64_t low = static_cast<uint64_t>(value);
+        value = static_cast<unsigned __int128>(low) +
+                (static_cast<unsigned __int128>(high) << 32) - high;
+    }
+
+    uint64_t result = static_cast<uint64_t>(value);
+    while (result >= ZkffGoldilocksModulus) {
+        result -= ZkffGoldilocksModulus;
+    }
+    return result;
+}
+
+static inline uint64_t
+zkffAddGoldilocks(uint64_t lhs, uint64_t rhs)
+{
+    return zkffReduceGoldilocks(static_cast<unsigned __int128>(lhs) + rhs);
+}
+
+static inline uint64_t
+zkffSubGoldilocks(uint64_t lhs, uint64_t rhs)
+{
+    if (lhs >= rhs) {
+        return lhs - rhs;
+    }
+    return ZkffGoldilocksModulus - (rhs - lhs);
+}
+
+static inline uint64_t
+zkffMulGoldilocks(uint64_t lhs, uint64_t rhs)
+{
+    return zkffReduceGoldilocks(static_cast<unsigned __int128>(lhs) * rhs);
+}
 } // namespace gem5::RiscvISAInst
 }};
