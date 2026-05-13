@@ -95,6 +95,7 @@ using namespace RiscvISA;
 output exec {{
 #include <cfenv>
 #include <cmath>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -108,6 +109,7 @@ output exec {{
 #include "arch/riscv/regs/vector.hh"
 #include "arch/riscv/utility.hh"
 #include "base/condcodes.hh"
+#include "cpu/exec_context.hh"
 #include "cpu/base.hh"
 #include "cpu/exetrace.hh"
 #include "debug/RiscvMisc.hh"
@@ -127,6 +129,22 @@ using namespace RiscvISA;
 
 static constexpr uint64_t ZkffBabyBearModulus = 0x78000001ULL;
 static constexpr uint64_t ZkffGoldilocksModulus = 0xffffffff00000001ULL;
+static constexpr size_t ZkffBn254Limbs = 4;
+static constexpr size_t ZkffBn254WideLimbs = 8;
+
+static constexpr uint64_t ZkffBn254FrModulus[ZkffBn254Limbs] = {
+    0x43e1f593f0000001ULL,
+    0x2833e84879b97091ULL,
+    0xb85045b68181585dULL,
+    0x30644e72e131a029ULL,
+};
+
+static constexpr uint64_t ZkffBn254FpModulus[ZkffBn254Limbs] = {
+    0x3c208c16d87cfd47ULL,
+    0x97816a916871ca8dULL,
+    0xb85045b68181585dULL,
+    0x30644e72e131a029ULL,
+};
 
 static inline uint64_t
 zkffAddBb(uint64_t lhs, uint64_t rhs)
@@ -155,6 +173,53 @@ zkffMulBb(uint64_t lhs, uint64_t rhs)
     return (static_cast<uint64_t>(static_cast<uint32_t>(lhs)) *
             static_cast<uint64_t>(static_cast<uint32_t>(rhs))) %
            ZkffBabyBearModulus;
+}
+
+static inline uint64_t
+zkffMulLazyBb(uint64_t lhs, uint64_t rhs)
+{
+    return zkffMulBb(lhs, rhs);
+}
+
+static inline Fault
+zkffRead32(ExecContext *xc, trace::InstRecord *traceData, Addr addr,
+           uint32_t &value)
+{
+    return readMemAtomicLE(xc, traceData, addr, value, Request::Flags(0));
+}
+
+static inline Fault
+zkffWrite32(ExecContext *xc, trace::InstRecord *traceData, Addr addr,
+            uint32_t value)
+{
+    return writeMemAtomicLE(xc, traceData, value, addr, Request::Flags(0),
+                            nullptr);
+}
+
+static inline Fault
+zkffNttBflyBb(ExecContext *xc, trace::InstRecord *traceData, Addr a_addr,
+              Addr b_addr, uint64_t twiddle)
+{
+    uint32_t a = 0;
+    uint32_t b = 0;
+    Fault fault = zkffRead32(xc, traceData, a_addr, a);
+    if (fault != NoFault) {
+        return fault;
+    }
+    fault = zkffRead32(xc, traceData, b_addr, b);
+    if (fault != NoFault) {
+        return fault;
+    }
+
+    const uint64_t t = zkffMulBb(b, twiddle);
+    const uint32_t out_a = static_cast<uint32_t>(zkffAddBb(a, t));
+    const uint32_t out_b = static_cast<uint32_t>(zkffSubBb(a, t));
+
+    fault = zkffWrite32(xc, traceData, a_addr, out_a);
+    if (fault != NoFault) {
+        return fault;
+    }
+    return zkffWrite32(xc, traceData, b_addr, out_b);
 }
 
 static inline uint64_t
@@ -196,6 +261,268 @@ static inline uint64_t
 zkffMulGoldilocks(uint64_t lhs, uint64_t rhs)
 {
     return zkffReduceGoldilocks(static_cast<unsigned __int128>(lhs) * rhs);
+}
+
+static inline uint64_t
+zkffMulLazyGoldilocks(uint64_t lhs, uint64_t rhs)
+{
+    return zkffMulGoldilocks(lhs, rhs);
+}
+
+static inline Fault
+zkffRead64(ExecContext *xc, trace::InstRecord *traceData, Addr addr,
+           uint64_t &value)
+{
+    return readMemAtomicLE(xc, traceData, addr, value, Request::Flags(0));
+}
+
+static inline Fault
+zkffWrite64(ExecContext *xc, trace::InstRecord *traceData, Addr addr,
+            uint64_t value)
+{
+    return writeMemAtomicLE(xc, traceData, value, addr, Request::Flags(0),
+                            nullptr);
+}
+
+static inline Fault
+zkffNttBflyGoldilocks(ExecContext *xc, trace::InstRecord *traceData,
+                      Addr a_addr, Addr b_addr, uint64_t twiddle)
+{
+    uint64_t a = 0;
+    uint64_t b = 0;
+    Fault fault = zkffRead64(xc, traceData, a_addr, a);
+    if (fault != NoFault) {
+        return fault;
+    }
+    fault = zkffRead64(xc, traceData, b_addr, b);
+    if (fault != NoFault) {
+        return fault;
+    }
+
+    const uint64_t t = zkffMulGoldilocks(b, twiddle);
+    const uint64_t out_a = zkffAddGoldilocks(a, t);
+    const uint64_t out_b = zkffSubGoldilocks(a, t);
+
+    fault = zkffWrite64(xc, traceData, a_addr, out_a);
+    if (fault != NoFault) {
+        return fault;
+    }
+    return zkffWrite64(xc, traceData, b_addr, out_b);
+}
+
+static inline int
+zkffCmp256(const uint64_t lhs[ZkffBn254Limbs],
+           const uint64_t rhs[ZkffBn254Limbs])
+{
+    for (size_t i = ZkffBn254Limbs; i-- > 0;) {
+        if (lhs[i] > rhs[i]) {
+            return 1;
+        }
+        if (lhs[i] < rhs[i]) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static inline uint64_t
+zkffAdd256(uint64_t out[ZkffBn254Limbs],
+           const uint64_t lhs[ZkffBn254Limbs],
+           const uint64_t rhs[ZkffBn254Limbs])
+{
+    unsigned __int128 carry = 0;
+    for (size_t i = 0; i < ZkffBn254Limbs; ++i) {
+        const unsigned __int128 sum =
+                static_cast<unsigned __int128>(lhs[i]) + rhs[i] + carry;
+        out[i] = static_cast<uint64_t>(sum);
+        carry = sum >> 64;
+    }
+    return static_cast<uint64_t>(carry);
+}
+
+static inline uint64_t
+zkffSub256(uint64_t out[ZkffBn254Limbs],
+           const uint64_t lhs[ZkffBn254Limbs],
+           const uint64_t rhs[ZkffBn254Limbs])
+{
+    uint64_t borrow = 0;
+    for (size_t i = 0; i < ZkffBn254Limbs; ++i) {
+        const uint64_t left = lhs[i];
+        const uint64_t right = rhs[i];
+        const uint64_t old_borrow = borrow;
+        out[i] = left - right - old_borrow;
+        borrow = (left < right) ||
+                 (old_borrow != 0 && left == right);
+    }
+    return borrow;
+}
+
+static inline uint64_t
+zkffGetWideBit(const uint64_t value[ZkffBn254WideLimbs], size_t bit)
+{
+    return (value[bit >> 6] >> (bit & 63)) & 1;
+}
+
+static inline void
+zkffReduceBn254(uint64_t dst[ZkffBn254Limbs],
+                const uint64_t wide[ZkffBn254WideLimbs],
+                const uint64_t modulus[ZkffBn254Limbs])
+{
+    uint64_t rem[ZkffBn254Limbs] = {};
+
+    for (size_t bit = ZkffBn254WideLimbs * 64; bit-- > 0;) {
+        uint64_t carry = zkffGetWideBit(wide, bit);
+        for (size_t i = 0; i < ZkffBn254Limbs; ++i) {
+            const uint64_t next_carry = rem[i] >> 63;
+            rem[i] = (rem[i] << 1) | carry;
+            carry = next_carry;
+        }
+        if (carry != 0 || zkffCmp256(rem, modulus) >= 0) {
+            (void)zkffSub256(rem, rem, modulus);
+        }
+    }
+
+    for (size_t i = 0; i < ZkffBn254Limbs; ++i) {
+        dst[i] = rem[i];
+    }
+}
+
+static inline void
+zkffMulWideBn254(uint64_t wide[ZkffBn254WideLimbs],
+                 const uint64_t lhs[ZkffBn254Limbs],
+                 const uint64_t rhs[ZkffBn254Limbs])
+{
+    for (size_t i = 0; i < ZkffBn254WideLimbs; ++i) {
+        wide[i] = 0;
+    }
+
+    for (size_t i = 0; i < ZkffBn254Limbs; ++i) {
+        unsigned __int128 carry = 0;
+        for (size_t j = 0; j < ZkffBn254Limbs; ++j) {
+            const size_t index = i + j;
+            const unsigned __int128 product =
+                    static_cast<unsigned __int128>(lhs[i]) * rhs[j] +
+                    wide[index] + carry;
+            wide[index] = static_cast<uint64_t>(product);
+            carry = product >> 64;
+        }
+
+        for (size_t index = i + ZkffBn254Limbs;
+             carry != 0 && index < ZkffBn254WideLimbs; ++index) {
+            const unsigned __int128 sum =
+                    static_cast<unsigned __int128>(wide[index]) + carry;
+            wide[index] = static_cast<uint64_t>(sum);
+            carry = sum >> 64;
+        }
+    }
+}
+
+static inline Fault
+zkffRead256(ExecContext *xc, trace::InstRecord *traceData, Addr addr,
+            uint64_t value[ZkffBn254Limbs])
+{
+    for (size_t i = 0; i < ZkffBn254Limbs; ++i) {
+        Fault fault = readMemAtomicLE(xc, traceData, addr + i * 8,
+                                      value[i], Request::Flags(0));
+        if (fault != NoFault) {
+            return fault;
+        }
+    }
+    return NoFault;
+}
+
+static inline Fault
+zkffWrite256(ExecContext *xc, trace::InstRecord *traceData, Addr addr,
+             const uint64_t value[ZkffBn254Limbs])
+{
+    for (size_t i = 0; i < ZkffBn254Limbs; ++i) {
+        Fault fault = writeMemAtomicLE(xc, traceData, value[i], addr + i * 8,
+                                       Request::Flags(0), nullptr);
+        if (fault != NoFault) {
+            return fault;
+        }
+    }
+    return NoFault;
+}
+
+static inline Fault
+zkffAddBn254(ExecContext *xc, trace::InstRecord *traceData, Addr dst,
+             Addr lhs_addr, Addr rhs_addr,
+             const uint64_t modulus[ZkffBn254Limbs])
+{
+    uint64_t lhs[ZkffBn254Limbs];
+    uint64_t rhs[ZkffBn254Limbs];
+    uint64_t result[ZkffBn254Limbs];
+
+    Fault fault = zkffRead256(xc, traceData, lhs_addr, lhs);
+    if (fault != NoFault) {
+        return fault;
+    }
+    fault = zkffRead256(xc, traceData, rhs_addr, rhs);
+    if (fault != NoFault) {
+        return fault;
+    }
+
+    const uint64_t carry = zkffAdd256(result, lhs, rhs);
+    if (carry != 0 || zkffCmp256(result, modulus) >= 0) {
+        (void)zkffSub256(result, result, modulus);
+    }
+
+    return zkffWrite256(xc, traceData, dst, result);
+}
+
+static inline Fault
+zkffSubBn254(ExecContext *xc, trace::InstRecord *traceData, Addr dst,
+             Addr lhs_addr, Addr rhs_addr,
+             const uint64_t modulus[ZkffBn254Limbs])
+{
+    uint64_t lhs[ZkffBn254Limbs];
+    uint64_t rhs[ZkffBn254Limbs];
+    uint64_t result[ZkffBn254Limbs];
+
+    Fault fault = zkffRead256(xc, traceData, lhs_addr, lhs);
+    if (fault != NoFault) {
+        return fault;
+    }
+    fault = zkffRead256(xc, traceData, rhs_addr, rhs);
+    if (fault != NoFault) {
+        return fault;
+    }
+
+    if (zkffCmp256(lhs, rhs) >= 0) {
+        (void)zkffSub256(result, lhs, rhs);
+    } else {
+        uint64_t difference[ZkffBn254Limbs];
+        (void)zkffSub256(difference, rhs, lhs);
+        (void)zkffSub256(result, modulus, difference);
+    }
+
+    return zkffWrite256(xc, traceData, dst, result);
+}
+
+static inline Fault
+zkffMulBn254(ExecContext *xc, trace::InstRecord *traceData, Addr dst,
+             Addr lhs_addr, Addr rhs_addr,
+             const uint64_t modulus[ZkffBn254Limbs])
+{
+    uint64_t lhs[ZkffBn254Limbs];
+    uint64_t rhs[ZkffBn254Limbs];
+    uint64_t wide[ZkffBn254WideLimbs];
+    uint64_t result[ZkffBn254Limbs];
+
+    Fault fault = zkffRead256(xc, traceData, lhs_addr, lhs);
+    if (fault != NoFault) {
+        return fault;
+    }
+    fault = zkffRead256(xc, traceData, rhs_addr, rhs);
+    if (fault != NoFault) {
+        return fault;
+    }
+
+    zkffMulWideBn254(wide, lhs, rhs);
+    zkffReduceBn254(result, wide, modulus);
+
+    return zkffWrite256(xc, traceData, dst, result);
 }
 } // namespace gem5::RiscvISAInst
 }};

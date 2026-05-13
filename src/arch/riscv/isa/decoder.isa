@@ -1345,6 +1345,16 @@ decode QUADRANT default Unknown::unknown() {
                     0x2: fp_mul_bb({{
                         Rd = zkffMulBb(Rs1, Rs2);
                     }});
+                    0x3: fp_mul_lazy_bb({{
+                        Rd = zkffMulLazyBb(Rs1, Rs2);
+                    }});
+                    0x4: ntt_bfly_bb({{
+                        Fault fault = zkffNttBflyBb(xc, traceData, Rd, Rs1,
+                                                     Rs2);
+                        if (fault != NoFault) {
+                            return fault;
+                        }
+                    }});
                 }
             }
             0x01: decode FUNCT3 {
@@ -1357,6 +1367,66 @@ decode QUADRANT default Unknown::unknown() {
                     }});
                     0x2: fp_mul_gl({{
                         Rd = zkffMulGoldilocks(Rs1, Rs2);
+                    }});
+                    0x3: fp_mul_lazy_gl({{
+                        Rd = zkffMulLazyGoldilocks(Rs1, Rs2);
+                    }});
+                    0x4: ntt_bfly_gl({{
+                        Fault fault = zkffNttBflyGoldilocks(xc, traceData,
+                                                             Rd, Rs1, Rs2);
+                        if (fault != NoFault) {
+                            return fault;
+                        }
+                    }});
+                }
+            }
+            0x02: decode FUNCT3 {
+                format ROp {
+                    0x0: fp_add_fr({{
+                        Fault fault = zkffAddBn254(xc, traceData, Rd, Rs1,
+                                                    Rs2, ZkffBn254FrModulus);
+                        if (fault != NoFault) {
+                            return fault;
+                        }
+                    }});
+                    0x1: fp_sub_fr({{
+                        Fault fault = zkffSubBn254(xc, traceData, Rd, Rs1,
+                                                    Rs2, ZkffBn254FrModulus);
+                        if (fault != NoFault) {
+                            return fault;
+                        }
+                    }});
+                    0x2: fp_mul_fr({{
+                        Fault fault = zkffMulBn254(xc, traceData, Rd, Rs1,
+                                                    Rs2, ZkffBn254FrModulus);
+                        if (fault != NoFault) {
+                            return fault;
+                        }
+                    }});
+                }
+            }
+            0x03: decode FUNCT3 {
+                format ROp {
+                    0x0: fp_add_fp({{
+                        Fault fault = zkffAddBn254(xc, traceData, Rd, Rs1,
+                                                    Rs2, ZkffBn254FpModulus);
+                        if (fault != NoFault) {
+                            return fault;
+                        }
+                    }});
+                    0x1: fp_sub_fp({{
+                        Fault fault = zkffSubBn254(xc, traceData, Rd, Rs1,
+                                                    Rs2, ZkffBn254FpModulus);
+                        if (fault != NoFault) {
+                            return fault;
+                        }
+                    }});
+                    0x2: fp_mul_fp({{
+                        Fault fault = zkffMulBn254(xc, traceData, Rd, Rs1,
+                                                    Rs2, ZkffBn254FpModulus);
+                        if (fault != NoFault) {
+                            return fault;
+                        }
                     }});
                 }
             }
